@@ -123,6 +123,7 @@ const DEFAULT_TEMPLATES = [
 
 ▪ 수업 기간: {수업기간}
 ▪ 휴강일: {휴강일}
+▪ 등원일: {등원일}
 ▪ 원비: {금액}
 ▪ 결제 마감: {마감일}
 
@@ -208,6 +209,18 @@ const DEFAULT_TEMPLATES = [
 납부기한: {납부기한}까지
 
 문의는 언제든 연락 주세요` },
+  { id: 't12', name: '원비 안내 (결석 차감·이월)', body:
+`[{학원}] {반}반
+안녕하세요, 학부모님
+{월}월 원비 안내드립니다.
+
+▪ 지난 결제 {묶음}회 중 {남은횟수}회 남음 (출석부 기준 결석 차감)
+▪ 이번 결제: {묶음}회 − {남은횟수}회 = {횟수}회
+▪ 수업료: {회당금액} × {횟수}회{캐피타운} = {금액}
+▪ 결제 마감: {마감일}
+
+{결제방법}
+{서명}` },
   { id: 't9', name: '차수 원비 안내 (반별)', body:
 `[{학원}] {반}반
 안녕하세요, 학부모님
@@ -215,6 +228,7 @@ const DEFAULT_TEMPLATES = [
 
 ▪ 수업 기간: {수업기간}
 ▪ 휴강일: {휴강일}
+▪ 등원일: {등원일}
 ▪ 원비: {금액}
 ▪ 결제 마감: {마감일}
 
@@ -279,9 +293,12 @@ function load() {
   DEFAULT_TEMPLATES.forEach(t => { if (!d.templates.some(x => x.id === t.id)) d.templates.push({ ...t }); });
   d.templates.forEach(t => { t.body = t.body.replace('{횟수}회 = {금액}', '{횟수}회{캐피타운} = {금액}'); });
   const t8 = d.templates.find(t => t.id === 't8'); if (t8?.body.includes('{정산차수}')) t8.body = DEFAULT_TEMPLATES.find(t => t.id === 't8').body;
+  // 차수 안내에 '등원일'(그 반이 실제로 오는 날) 줄 추가 — 직접 고친 멘트에도 한 번만
+  d.templates.forEach(t => { if (['t6', 't9'].includes(t.id) && !t.body.includes('{등원일}')) t.body = t.body.replace('▪ 휴강일: {휴강일}', `▪ 휴강일: {휴강일}
+▪ 등원일: {등원일}`); });
   applyRoster(d);
   const C = window.HEI_CYCLES;
-  if (C && (d.cyclesVersion || 0) < C.VERSION) { d.cycles = C.list.map(c => ({ ...c, payDue: c.start })); d.cyclesVersion = C.VERSION; }
+  if (C && (d.cyclesVersion || 0) < C.VERSION) { d.cycles = C.list.map(c => ({ ...c, payDue: c.payDue || (c.tt && c.tt.start < c.start ? c.tt.start : c.start) })); d.cyclesVersion = C.VERSION; }
   d.cycles ||= [];
   d.attendance ||= {};
   if (window.HEI_ATTENDANCE) mergeAttendance(d, HEI_ATTENDANCE);
@@ -296,6 +313,9 @@ function load() {
 // 결제 사이트 화면에서 옮긴 수납 기록(엑셀이 오기 전 임시) — 같은 날·학생·항목의 실제 엑셀 기록이 있으면 넣지 않음
 const sameTx = (d, a, b) => a.date === b.date && canon(d, a.student) === canon(d, b.student) && a.item === b.item;
 function mergeRecentPayments(d, list) {
+  // 목록에서 빠지거나 날짜가 고쳐진 화면 기록은 지움 (엑셀에서 온 기록은 그대로)
+  const keys = new Set(list.map(r => `shot|${r.date}|${r.student}|${r.item}`));
+  d.payments = d.payments.filter(p => p.source !== 'shot' || keys.has(p.key));
   list.forEach(r => {
     const key = `shot|${r.date}|${r.student}|${r.item}`;
     if (d.payments.some(p => p.key === key || (p.source !== 'shot' && sameTx(d, p, r)))) return;
@@ -321,8 +341,16 @@ const addDays = (iso, n) => { const d = dOf(iso); d.setDate(d.getDate() + n); re
 const fmtD = iso => { const d = dOf(iso); return `${d.getMonth() + 1}/${d.getDate()}(${DOW[d.getDay()]})`; };
 const todayISO = () => isoOf(new Date());
 const cyclesSorted = () => [...db.cycles].sort((a, b) => a.start.localeCompare(b.start));
+// 차수 안에서 그 학생 요일에 맞는 수업일(휴강 제외) — '12월 11·14·16일, 1월 4·6일 (12회)'
+// 화목반(요일이 화·목뿐)은 차수에 tt(화목 8회 기간)가 있으면 그 기간으로
+const winOf = (s, c) => c.tt && (s.days || []).length && s.days.every(x => x === '화' || x === '목') ? { ...c.tt, off: c.tt.off || c.off, note: c.tt.note || c.note } : c;
+function cycleDates(s, c) { const fix = s.dates?.['c' + c.no]; if (fix) return [...fix].sort(); const w = winOf(s, c), L = []; for (let d = w.start; d <= w.end; d = addDays(d, 1)) if ((s.days || []).includes(DOW[dOf(d).getDay()]) && !w.off.includes(d)) L.push(d); return L; }
+function datesText(L) {
+  const by = {}; L.forEach(d => (by[+d.slice(5, 7)] ||= []).push(+d.slice(8)));
+  return Object.entries(by).sort((a, b) => (a[0] < 6 ? +a[0] + 12 : +a[0]) - (b[0] < 6 ? +b[0] + 12 : +b[0])).map(([m, ds]) => `${m}월 ${ds.join('·')}일`).join(', ') + ` (${L.length}회)`;
+}
 function cycleSessions(s, c) {
-  let n = 0; for (let d = c.start; d <= c.end; d = addDays(d, 1)) if ((s.days || []).includes(DOW[dOf(d).getDay()]) && !c.off.includes(d)) n++;
+  const w = winOf(s, c); let n = 0; for (let d = w.start; d <= w.end; d = addDays(d, 1)) if ((s.days || []).includes(DOW[dOf(d).getDay()]) && !w.off.includes(d)) n++;
   return n;
 }
 // 결제일이 [차수 시작 2주 전, 다음 차수 시작 2주 전) 안이면 그 차수 원비로 봅니다
@@ -338,7 +366,9 @@ const defaultCycle = () => { const t = todayISO(), L = cyclesSorted(); return (L
 
 // 기간(P): 월 또는 차수
 const monthP = m => ({ key: m, isCycle: false, month: m, label: `${mNum(m)}월` });
-const cycleP = no => { const c = db.cycles.find(x => x.no === no); return { key: 'c' + no, isCycle: true, cycle: c, month: c.start.slice(0, 7), label: `${no}차` }; };
+// 차수 이름: 2027년부터는 '2월' 같은 name, 없으면 'N차'
+const cname = c => c.name || `${c.no}차`;
+const cycleP = no => { const c = db.cycles.find(x => x.no === no); return { key: 'c' + no, isCycle: true, cycle: c, month: c.start.slice(0, 7), label: cname(c) }; };
 // Daily(출석 정산): 정산 시작일부터 출석을 15회씩 끊어서, 15회가 찰 때마다 한 번 청구
 //  (15회 × 1회 금액 + 캐피타운). 남는 출석은 다음 묶음으로 넘어갑니다.
 const DAILY_START = '2026-09-11';
@@ -358,9 +388,22 @@ function dailyInfo(s) {
   return { size, blocks, done, pending, owed: due.length, current: cur.length < size ? cur : [],
     prepaid: Math.max(0, (s.dailyPaid || 0) * size - all.length) };
 }
-const attendedP = s => dailyInfo(s).pending.flat();
-const countP = (s, P) => s.billing === 'attend' ? dailyInfo(s).pending.length * dailyInfo(s).size : P.isCycle ? (s.fixedCount || cycleSessions(s, P.cycle)) : sessionsFor(s, P.month);
-const extraP = s => (s.extra || 0) * (s.billing === 'attend' ? dailyInfo(s).pending.length : 1);
+// 결석 차감·이월(선불 묶음, 예: 8회): 결제한 횟수 − 출석한 횟수 = 남은 횟수.
+//  청구할 때마다 묶음(8회)에서 남은 횟수를 빼고 그만큼만 청구 → 결석한 만큼 다음 결제에서 차감
+//  paidSess = 처음 결제한 횟수, paidLog = [{key: 차수/월, n: 그때 청구한 횟수}]
+const isTopup = s => s.billing === 'attend' && !s.postpaid && !s.cutoff && s.paidSess != null;
+function topupInfo(s, P) {
+  const size = s.blockSize || 15, log = s.paidLog || [], hit = P ? log.find(x => x.key === P.key) : null;
+  const paid = (s.paidSess ?? (s.dailyPaid || 0) * size) + log.filter(x => x !== hit).reduce((a, x) => a + x.n, 0);
+  const startEnd = P ? (P.isCycle ? addDays(P.cycle.start, -1) : addDays(`${P.month}-01`, -1)) : todayISO();
+  const asOf = hit?.asOf || (startEnd < todayISO() ? startEnd : todayISO());
+  const used = attended(s.name, s.attStart || DAILY_START, asOf).length;
+  const left = Math.max(0, paid - used), n = hit ? hit.n : Math.max(0, size - left);
+  return { size, paid, used, left: hit ? size - hit.n : left, n, asOf, hit };
+}
+const attendedP = s => isTopup(s) ? [] : dailyInfo(s).pending.flat();
+const countP = (s, P) => isTopup(s) ? topupInfo(s, P).n : s.billing === 'attend' ? dailyInfo(s).pending.length * dailyInfo(s).size : P.isCycle ? (s.fixedCount || cycleSessions(s, P.cycle)) : sessionsFor(s, P.month);
+const extraP = (s, P) => (s.extra || 0) * (isTopup(s) ? (topupInfo(s, P).n ? 1 : 0) : s.billing === 'attend' ? dailyInfo(s).pending.length : 1);
 // 정액 + 추가 수업(예: 화요일 1시간 추가 1회 25,000원) — 그 기간 안의 해당 요일 수만큼
 const addonCount = (s, P) => !s.addon ? 0 : P.isCycle ? cycleSessions({ days: s.addon.days }, P.cycle) : countDays(P.month, s.addon.days);
 const addonFee = (s, P) => s.addon ? s.addon.unit * addonCount(s, P) : 0;
@@ -369,9 +412,9 @@ const addonFee = (s, P) => s.addon ? s.addon.unit * addonCount(s, P) : 0;
 const CAP_FEE = 18000;
 const adjOf = (name, P) => db.adjust?.[P.key]?.[name] || null;
 function scheduledDates(s, P) {
-  const out = [], from = P.isCycle ? P.cycle.start : P.month + '-01';
-  const to = P.isCycle ? P.cycle.end : isoOf(new Date(...P.month.split('-').map(Number), 0));
-  for (let d = from; d <= to; d = addDays(d, 1)) if ((s.days || []).includes(DOW[dOf(d).getDay()]) && !(P.isCycle && P.cycle.off.includes(d))) out.push(d);
+  const w = P.isCycle ? winOf(s, P.cycle) : null, out = [], from = w ? w.start : P.month + '-01';
+  const to = w ? w.end : isoOf(new Date(...P.month.split('-').map(Number), 0));
+  for (let d = from; d <= to; d = addDays(d, 1)) if ((s.days || []).includes(DOW[dOf(d).getDay()]) && !(w && w.off.includes(d))) out.push(d);
   return out;
 }
 function adjInfo(s, P) {
@@ -381,14 +424,14 @@ function adjInfo(s, P) {
   const part = Math.round(tuition / (all.length || 1) * n / 10) * 10;
   return { ...a, all, missed, n, tuition, part, cap, fee: part + cap };
 }
-const baseFeeP = (s, P) => ['session', 'attend'].includes(s.billing) ? (s.unit || 25000) * countP(s, P) + extraP(s)
+const baseFeeP = (s, P) => ['session', 'attend'].includes(s.billing) ? (s.unit || 25000) * countP(s, P) + extraP(s, P)
   : adjOf(s.name, P) ? adjInfo(s, P).fee : (s.fee || 0) + addonFee(s, P);
 // 아이별 추가 수업: 차수(또는 월)마다 따로 넣는 금액
 const extrasOf = (name, P) => db.extras?.[P.key]?.[name] || [];
 const extrasSum = (name, P) => extrasOf(name, P).reduce((a, x) => a + x.n * x.unit, 0);
 const feeP = (s, P) => baseFeeP(s, P) + extrasSum(s.name, P);
 // Daily 학생은 15회가 채워져 청구할 묶음이 있을 때만 이번 청구 대상
-const billable = s => s.billing !== 'attend' || dailyInfo(s).pending.length > 0;
+const billable = (s, P) => isTopup(s) ? (!P || topupInfo(s, P).n > 0) : s.billing !== 'attend' || dailyInfo(s).pending.length > 0;
 function paidP(name, P) {
   if (!P.isCycle) return paidInfo(name, P.month);
   const man = db.manualPaid[P.key]?.[name];
@@ -422,10 +465,16 @@ function applyRoster(d) {
     if (r.phone) s.phone = r.phone;
     s.enrolled = r.enrolled || s.enrolled || ''; if (r.memo) s.memo = r.memo;
     s.addon = r.addon ? { ...r.addon, days: [...r.addon.days] } : null;
+    s.dates = r.dates ? JSON.parse(JSON.stringify(r.dates)) : null; // 차수별로 실제 오는 날을 직접 정한 경우
+    // 명단의 extras는 앱에서 직접 넣은 추가 수업은 두고, 명단에서 온 것(roster: true)만 명단 값으로 바꿈
+    d.extras ||= {}; Object.values(d.extras).forEach(byName => { if (byName[r.name]) byName[r.name] = byName[r.name].filter(x => !x.roster); });
+    (r.extras || []).forEach(x => ((d.extras[x.key] ||= {})[r.name] ||= []).push({ id: uid(), desc: x.desc, n: x.n, unit: x.unit, roster: true }));
     (r.adjust || []).forEach(a => { const id = `${a.key}|${a.from}|${a.to}`; s.adjustSet ||= [];
       if (!s.adjustSet.includes(id)) { ((d.adjust ||= {})[a.key] ||= {})[r.name] = { from: a.from, to: a.to, note: a.note || '결석', cap: a.cap !== false }; s.adjustSet.push(id); } });
     // 'r2|' : 저장된 결제 묶음 수가 0으로 남아 있던 경우(30회 = 786,000원 청구)를 명단 값으로 한 번 되돌림
     const attKey = `r2|${r.attStart}|${r.dailyPaid}|${r.cutoff || ''}`;
+    const psKey = `${r.paidSess}|${r.attStart}|${JSON.stringify(r.paidLog || [])}`;
+    if (r.paidSess != null && s.paidSessSet !== psKey) { s.paidSess = r.paidSess; s.paidLog = (r.paidLog || []).map(x => ({ ...x })); s.paidSessSet = psKey; }
     if (r.attStart && s.attStartSet !== attKey) { s.attStart = r.attStart; s.dailyPaid = r.dailyPaid || 0; s.cutoff = r.cutoff || null; s.attStartSet = attKey; }
     s.ledger ||= [];
   });
@@ -552,7 +601,7 @@ function ensureFixed(month) {
 }
 function monthSummary(month) {
   ensureFixed(month);
-  const studs = Object.values(db.students).filter(s => s.active && billable(s));
+  const studs = Object.values(db.students).filter(s => s.active && billable(s, monthP(month)));
   let expect = 0, paidSum = 0, paidCnt = 0, unpaid = [];
   studs.forEach(s => { expect += feeFor(s, month); const pi = paidInfo(s.name, month); if (pi.paid) { paidCnt++; paidSum += pi.amount || 0; } else unpaid.push(s); });
   // 돈관리: 실제 거래월 기준 수입
@@ -574,9 +623,9 @@ function periodText(month) {
 }
 const shortName = n => n.replace(/\(.*?\)/g, '').trim();
 // '원비 안내' 멘트를 고르면 회차제 학생에게는 회차제 멘트를 자동으로 씁니다
-const SESSION_TPL = { t1: 't5', t6: 't7' }, ATTEND_TPL = { t1: 't8', t6: 't8' }, DAILY_TPL = { t1: 't11', t6: 't11' }, CLASS_TPL = { t1: 't10', t6: 't9' };
+const SESSION_TPL = { t1: 't5', t6: 't7' }, ATTEND_TPL = { t1: 't8', t6: 't8' }, DAILY_TPL = { t1: 't11', t6: 't11' }, CLASS_TPL = { t1: 't10', t6: 't9' }, TOPUP_TPL = { t1: 't12', t6: 't12' };
 const tplFor = (tpl, s) => {
-  const map = s.billing === 'session' ? SESSION_TPL : s.billing === 'attend' ? (s.group === '매일반' ? DAILY_TPL : ATTEND_TPL) : {};
+  const map = s.billing === 'session' ? SESSION_TPL : isTopup(s) ? TOPUP_TPL : s.billing === 'attend' ? (s.group === '매일반' ? DAILY_TPL : ATTEND_TPL) : {};
   return map[tpl.id] ? (db.templates.find(t => t.id === map[tpl.id]) || tpl) : tpl;
 };
 function amountText(s, P) {
@@ -594,11 +643,11 @@ function fillTemplate(body, s, P) {
   const st = db.settings, c = P.cycle;
   const p = c ? { range: `~ ${fmtD(c.payDue || c.start)}`, due: fmtD(c.payDue || c.start) } : periodText(P.month);
   const map = { '학원': st.academy, '학생': shortName(s.name), '월': mNum(P.month), '금액': amountText(s, P), '반': s.cls || '', '항목': s.item || '',
-    '횟수': countP(s, P), '회당금액': won(s.unit || 25000), '캐피타운': s.extra ? ` + 캐피타운 ${won(extraP(s))}` : '', '잔여횟수': remaining(s), '수업요일': (s.days || []).join('·'),
-    '차수': c ? `${c.no}차` : `${mNum(P.month)}월`, '수업기간': c ? `${fmtD(c.start)} ~ ${fmtD(c.end)}` : `${mNum(P.month)}월`,
-    '휴강일': c ? (c.note || '없음') : '',
+    '횟수': countP(s, P), '회당금액': won(s.unit || 25000), '캐피타운': s.extra ? ` + 캐피타운 ${won(extraP(s, P))}` : '', '잔여횟수': remaining(s), '수업요일': (s.days || []).join('·'),
+    '차수': c ? cname(c) : `${mNum(P.month)}월`, '수업기간': c ? (L => L.length ? `${fmtD(L[0])} ~ ${fmtD(L[L.length - 1])}` : `${fmtD(c.start)} ~ ${fmtD(c.end)}`)(cycleDates(s, c)) : `${mNum(P.month)}월`,
+    '휴강일': c ? (winOf(s, c).note || '없음') : '', '등원일': c ? datesText(cycleDates(s, c)) : '',
     '정산기간': (D => D.pending.map(b => `${fmtD(b[0])} ~ ${b.length >= D.size ? fmtD(b[b.length - 1]) : `${D.size}회 완료 시까지`}`).join(', ') || '-')(dailyInfo(s)),
-    '이름': s.name.replace(/\(.*?\)/g, '').trim().slice(-2), '교습비': won((s.unit || 25000) * countP(s, P)), '캐피금액': won(extraP(s)),
+    '이름': s.name.replace(/\(.*?\)/g, '').trim().slice(-2), '교습비': won((s.unit || 25000) * countP(s, P)), '캐피금액': won(extraP(s, P)), '묶음': s.blockSize || 15, '남은횟수': isTopup(s) ? topupInfo(s, P).left : '',
     '계좌': st.bankInfo || '', '납부기한': (D => { const b = D.pending[D.pending.length - 1]; const due = c ? (c.payDue || c.start) : todayISO();
       if (!b || b.length < D.size) return fmtD(due);
       const two = addDays(b[b.length - 1], 2), soon = addDays(todayISO(), 2); return fmtD(two > soon ? two : soon); })(s.billing === 'attend' ? dailyInfo(s) : { pending: [] }),
@@ -663,7 +712,7 @@ function viewCycle() {
   if (!db.cycles.length) return `<div class="card"><p class="muted">차수 일정이 없습니다.</p><button onclick="addCycle()">+ 차수 추가</button></div>`;
   if (!db.cycles.some(c => c.no === state.cycle)) state.cycle = defaultCycle();
   const P = cycleP(state.cycle), c = P.cycle, L = cyclesSorted(), idx = L.findIndex(x => x.no === c.no);
-  const studs = Object.values(db.students).filter(s => s.active && billable(s)).sort(byOrder);
+  const studs = Object.values(db.students).filter(s => s.active && billable(s, P)).sort(byOrder);
   const sent = db.sent[P.key] || {};
   let expect = 0, paidCnt = 0, paidSum = 0; const unpaid = [];
   studs.forEach(s => { expect += feeP(s, P); const pi = paidP(s.name, P); if (pi.paid) { paidCnt++; paidSum += pi.amount || 0; } else unpaid.push(s); });
@@ -681,30 +730,30 @@ function viewCycle() {
   <div class="card">
     <div class="row">
       <button class="sm" ${idx <= 0 ? 'disabled' : ''} onclick="state.cycle=${L[idx - 1]?.no};render()">◀</button>
-      <select onchange="state.cycle=Number(this.value);render()">${L.map(x => `<option value="${x.no}" ${x.no === c.no ? 'selected' : ''}>${x.no}차 (${fmtD(x.start)}~)</option>`).join('')}</select>
+      <select onchange="state.cycle=Number(this.value);render()">${L.map(x => `<option value="${x.no}" ${x.no === c.no ? 'selected' : ''}>${cname(x)} (${fmtD(x.start)}~)</option>`).join('')}</select>
       <button class="sm" ${idx >= L.length - 1 ? 'disabled' : ''} onclick="state.cycle=${L[idx + 1]?.no};render()">▶</button>
       <span class="pill ${status === '종료' ? 'mut' : 'ok'}">${status}</span>
     </div>
-    <h2 style="margin:12px 0 4px">${c.no}차 · ${fmtD(c.start)} ~ ${fmtD(c.end)}</h2>
-    <div class="muted">휴강: ${esc(c.note || '없음')} · 월수금 기준 ${cycleSessions({ days: ['월', '수', '금'] }, c)}회</div>
+    <h2 style="margin:12px 0 4px">${cname(c)} · ${fmtD(c.start)} ~ ${fmtD(c.end)}</h2>
+    <div class="muted">휴강: ${esc(c.note || '없음')} · 월수금 기준 ${cycleSessions({ days: ['월', '수', '금'] }, c)}회${c.tt ? ` · 화목반 ${fmtD(c.tt.start)} ~ ${fmtD(c.tt.end)} ${cycleSessions({ days: ['화', '목'] }, c)}회 (휴강: ${esc(c.tt.note || '없음')})` : ''}</div>
     <div class="row" style="margin-top:8px"><label class="inl">결제 마감일 (문자 {마감일})<input type="date" value="${c.payDue || c.start}" onchange="setCycle(${c.no},'payDue',this.value)"></label></div>
   </div>
-  ${sentCnt < studs.length && t <= c.start ? `<div class="banner"><strong>📩 ${c.no}차 안내 문자를 아직 ${studs.length - sentCnt}명에게 안 보냈어요.</strong><span class="muted">아래에서 복사해 보내고 '보냄'을 체크하세요.</span></div>` : ''}
+  ${sentCnt < studs.length && t <= c.start ? `<div class="banner"><strong>📩 ${cname(c)} 안내 문자를 아직 ${studs.length - sentCnt}명에게 안 보냈어요.</strong><span class="muted">아래에서 복사해 보내고 '보냄'을 체크하세요.</span></div>` : ''}
   <div class="stats">
-    <div class="stat"><div class="l">${c.no}차 청구 예정</div><div class="v">${won(expect)}</div><div class="s">재원생 ${studs.length}명</div></div>
+    <div class="stat"><div class="l">${cname(c)} 청구 예정</div><div class="v">${won(expect)}</div><div class="s">재원생 ${studs.length}명</div></div>
     <div class="stat"><div class="l">납부 완료</div><div class="v">${paidCnt}명</div><div class="s">${won(paidSum)}</div></div>
     <div class="stat"><div class="l">미납</div><div class="v" style="color:var(--warn)">${unpaid.length}명</div><div class="s">${won(unpaid.reduce((a, s) => a + feeP(s, P), 0))}</div></div>
     <div class="stat"><div class="l">안내 문자</div><div class="v">${sentCnt} / ${studs.length}</div><div class="s">보냄</div></div>
   </div>
   ${dailyCard(P)}
-  ${msgSection(P, 'ctpl', `${c.no}차 원비 문자 <span class="muted">· 마감 ${fmtD(c.payDue || c.start)}</span>`)}
-  <div class="card" style="margin-top:14px"><div class="row" style="margin-bottom:6px"><h2 style="margin:0">${c.no}차 납부 현황</h2><button class="sm pri" onclick="exportStatus('${P.key}')">엑셀로 저장</button></div>
+  ${msgSection(P, 'ctpl', `${cname(c)} 원비 문자 <span class="muted">· 마감 ${fmtD(c.payDue || c.start)}</span>`)}
+  <div class="card" style="margin-top:14px"><div class="row" style="margin-bottom:6px"><h2 style="margin:0">${cname(c)} 납부 현황</h2><button class="sm pri" onclick="exportStatus('${P.key}')">엑셀로 저장</button></div>
     <p class="muted">결제일이 '차수 시작 2주 전 ~ 다음 차수 시작 2주 전' 사이면 이 차수 원비로 봅니다. 횟수는 학생 요일에서 휴강일을 뺀 수입니다.</p>
     <div class="tbl"><table><thead><tr><th>학생</th><th class="num">횟수</th><th class="num">원비</th><th>납부</th><th>문자</th><th>추가·결석</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>
   <div class="card"><details><summary style="cursor:pointer"><strong>차수 일정 고치기</strong></summary>
     <p class="muted">휴강일은 '10/5, 10/9'처럼 날짜만 쓰면 횟수 계산에서 빠지고, '문자에 쓰는 휴강 안내'는 {휴강일} 칸에 그대로 들어갑니다.</p>
     <div class="tbl"><table><thead><tr><th>차수</th><th>시작</th><th>종료</th><th>휴강일(계산용)</th><th>문자에 쓰는 휴강 안내</th><th>월수금 횟수</th><th></th></tr></thead><tbody>
-    ${L.map(x => `<tr><td>${x.no}차</td>
+    ${L.map(x => `<tr><td>${cname(x)}</td>
       <td><input type="date" value="${x.start}" onchange="setCycle(${x.no},'start',this.value)"></td>
       <td><input type="date" value="${x.end}" onchange="setCycle(${x.no},'end',this.value)"></td>
       <td><input value="${x.off.map(d => d.slice(5).replace('-', '/').replace(/^0/, '').replace('/0', '/')).join(', ')}" onchange="setCycle(${x.no},'off',this.value)" style="width:140px"></td>
@@ -724,7 +773,7 @@ function dailyCard(P) {
       <button class="sm" onclick="document.getElementById('attFile').click()">출석부 엑셀 가져오기</button></div>
     <p class="muted">출석한 날만 횟수를 차감하고 결석은 다음으로 이월됩니다. 정한 횟수(Daily 15회, 8회 묶음 등)를 다 쓰고 새 묶음이 시작되면 그 묶음 금액을 청구하고, 결제를 받으면 '결제 완료'를 누르세요.
       출석 기록: ${lastDay ? `${md(lastDay)}까지` : '없음'}</p>
-    ${list.length ? list.map(s => { const D = dailyInfo(s), nm = esc(s.name), fee = (s.unit || 25000) * D.size + (s.extra || 0);
+    ${list.length ? list.map(s => { if (isTopup(s)) return topupRow(s, P); const D = dailyInfo(s), nm = esc(s.name), fee = (s.unit || 25000) * D.size + (s.extra || 0);
       return `<div style="border-top:1px solid var(--line);padding:10px 0">
         <div class="row"><strong>${nm}</strong>
           <label class="inl" style="flex-direction:row;align-items:center;gap:6px">시작일 <input type="date" value="${s.attStart || DAILY_START}" onchange="setStu('${nm}','attStart',this.value)"></label>
@@ -740,6 +789,27 @@ function dailyCard(P) {
           ${D.prepaid ? `<tr><td colspan="4" class="muted">결제한 ${D.size}회 중 ${Math.min(D.prepaid, D.size)}회 남음 — 다 쓰면 다음 ${D.size}회 청구</td></tr>` : ''}
         </tbody></table></div></div>`; }).join('') : '<p class="muted">Daily 학생이 없습니다. 학생·원비 설정에서 결제 방식을 &quot;출석 정산(Daily)&quot;으로 바꾸세요.</p>'}
   </div>`;
+}
+function topupRow(s, P) {
+  const T = topupInfo(s, P), nm = esc(s.name), fee = feeP(s, P);
+  const abs = Object.entries(db.attendance[s.name] || {}).filter(([d, v]) => v === 'X' && d >= (s.attStart || DAILY_START) && d <= T.asOf).map(([d]) => fmtD(d));
+  return `<div style="border-top:1px solid var(--line);padding:10px 0">
+    <div class="row"><strong>${nm}</strong>
+      <label class="inl" style="flex-direction:row;align-items:center;gap:6px">시작일 <input type="date" value="${s.attStart || DAILY_START}" onchange="setStu('${nm}','attStart',this.value)"></label>
+      <span class="muted">${T.size}회 묶음 · 결석은 다음 결제에서 차감</span>
+      ${T.hit ? `<span class="pill ok">${P.label} ${T.n}회 결제 완료</span> <button class="sm" onclick="topupSettle('${nm}',-1)">되돌리기</button>`
+        : T.n ? `<button class="sm pri" onclick="topupSettle('${nm}',1)">${P.label} ${T.n}회 결제 완료</button>` : ''}</div>
+    <div class="tbl"><table><tbody>
+      <tr><td>결제한 횟수</td><td class="num">${T.paid}회</td><td>출석 (${fmtD(T.asOf)}까지)</td><td class="num">${T.used}회</td></tr>
+      <tr><td>남은 횟수</td><td class="num">${T.left}회</td><td>이번 청구 (${T.size} − ${T.left})</td><td class="num"><span class="pill ${T.hit ? 'ok' : 'no'}">${T.n}회 ${won(fee)}</span></td></tr>
+      ${abs.length ? `<tr><td colspan="4" class="muted">결석 ${abs.length}회: ${abs.join(', ')}</td></tr>` : ''}
+    </tbody></table></div></div>`;
+}
+function topupSettle(name, d) {
+  const s = db.students[name], P = cycleP(state.cycle); s.paidLog ||= [];
+  if (d > 0) { const T = topupInfo(s, P); if (!T.hit && T.n) s.paidLog.push({ key: P.key, n: T.n, asOf: T.asOf }); }
+  else s.paidLog = s.paidLog.filter(x => x.key !== P.key);
+  save(); render();
 }
 function dailySettle(name, d) {
   const st = db.students[name];
@@ -764,6 +834,10 @@ function sessionCard() {
 }
 
 function viewMsg() {
+  // 그 달에 시작하는 차수가 있으면 차수 문자(수업 기간·휴강일·등원일 포함)로 만듭니다 — 차수별 원비 탭과 같은 문자·같은 '보냄' 표시
+  const cyc = db.cycles.find(c => c.start.slice(0, 7) === state.month);
+  if (cyc) { const P = cycleP(cyc.no);
+    return `${sendBanner()}${msgSection(P, 'ctpl', `${mNum(state.month)}월 원비 문자 <span class="muted">· ${cname(cyc)} ${fmtD(cyc.start)}~${fmtD(cyc.end)} · 마감 ${fmtD(cyc.payDue || cyc.start)}</span>`)}`; }
   const p = periodText(state.month);
   return `${sendBanner()}${msgSection(monthP(state.month), 'tpl', `${mNum(state.month)}월 원비 문자 <span class="muted">· 결제 기간 ${p.range}</span>`)}`;
 }
@@ -773,7 +847,7 @@ function msgSection(P, tplKey, title) {
   curTplKey = tplKey;
   const tpl = db.templates.find(t => t.id === state[tplKey]) || db.templates[0];
   const sent = db.sent[P.key] || {};
-  let studs = Object.values(db.students).filter(s => s.active && billable(s));
+  let studs = Object.values(db.students).filter(s => s.active && billable(s, P));
   if (state.filter === 'unpaid') studs = studs.filter(s => !paidP(s.name, P).paid);
   if (state.filter === 'paid') studs = studs.filter(s => paidP(s.name, P).paid);
   if (state.filter === 'unsent') studs = studs.filter(s => !sent[s.name]);
@@ -798,10 +872,11 @@ const md = iso => iso.slice(5).replace('-', '/').replace(/^0/, '').replace('/0',
 function payItemText(s, P) {
   const st = db.settings, c = P.cycle;
   let period;
-  if (s.billing === 'attend') { const D = dailyInfo(s); period = D.pending.map(b => `${md(b[0])}~${b.length >= D.size ? md(b[b.length - 1]) : ` ${D.size}회`}`).join(', '); }
+  if (isTopup(s)) { const T = topupInfo(s, P); period = T.left ? `${T.n}회, 이월 ${T.left}회 차감` : `${T.n}회`; }
+  else if (s.billing === 'attend') { const D = dailyInfo(s); period = D.pending.map(b => `${md(b[0])}~${b.length >= D.size ? md(b[b.length - 1]) : ` ${D.size}회`}`).join(', '); }
   else if (c) period = `${md(c.start)}~${md(c.end)}`;
   else { const [y, m] = P.month.split('-').map(Number); period = `${m}/1~${m}/${new Date(y, m, 0).getDate()}`; }
-  const map = { '월': mNum(P.month), '차수': c ? `${c.no}차` : `${mNum(P.month)}월`, '횟수': countP(s, P), '기간': period, '반': s.cls || '', '학생': shortName(s.name) };
+  const map = { '월': mNum(P.month), '차수': c ? cname(c) : `${mNum(P.month)}월`, '횟수': countP(s, P), '기간': period, '반': s.cls || '', '학생': shortName(s.name) };
   if (s.addon && s.billing === 'monthly') map['횟수'] = `${countP(s, P)}회+${s.addon.days.join('')}요일 추가 ${addonCount(s, P)}`;
   const A = s.billing === 'monthly' && adjInfo(s, P); if (A) map['기간'] = `${period}, ${A.n}회 수업`;
   const exN = extrasOf(s.name, P).reduce((a, x) => a + x.n, 0);
@@ -1096,7 +1171,7 @@ function addCycle() {
   const start = last ? addDays(last.end, 2) : todayISO();
   db.cycles.push({ no: (last?.no || 0) + 1, start, end: addDays(start, 26), off: [], note: '없음', payDue: start }); save(); render();
 }
-function delCycle(no) { if (!confirm(`${no}차를 삭제할까요?`)) return; db.cycles = db.cycles.filter(c => c.no !== no); save(); render(); }
+function delCycle(no) { if (!confirm(`${cname(db.cycles.find(c => c.no === no))}를 삭제할까요?`)) return; db.cycles = db.cycles.filter(c => c.no !== no); save(); render(); }
 function addExpense() {
   const amt = toNum(document.getElementById('exAmt').value); if (!amt) return toast('금액을 입력하세요');
   db.expenses.push({ id: uid(), month: state.month, cat: document.getElementById('exCat').value, desc: document.getElementById('exDesc').value, amount: amt }); save(); render();
@@ -1179,7 +1254,7 @@ document.getElementById('attFile').onchange = async e => {
 };
 document.getElementById('jsonFile').onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
-  try { const d = JSON.parse(await f.text()); if (!d.payments) throw 0; db = { ...blank(), ...d, settings: { ...DEFAULT_SETTINGS, ...d.settings } }; if (!db.cycles.length && window.HEI_CYCLES) db.cycles = HEI_CYCLES.list.map(c => ({ ...c, payDue: c.start })); state.cycle = defaultCycle(); save(); render(); toast('백업을 불러왔어요'); } catch (err) { alert('백업 파일이 아닙니다'); }
+  try { const d = JSON.parse(await f.text()); if (!d.payments) throw 0; db = { ...blank(), ...d, settings: { ...DEFAULT_SETTINGS, ...d.settings } }; if (!db.cycles.length && window.HEI_CYCLES) db.cycles = HEI_CYCLES.list.map(c => ({ ...c, payDue: c.payDue || (c.tt && c.tt.start < c.start ? c.tt.start : c.start) })); state.cycle = defaultCycle(); save(); render(); toast('백업을 불러왔어요'); } catch (err) { alert('백업 파일이 아닙니다'); }
   e.target.value = '';
 };
 db = load();
