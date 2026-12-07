@@ -75,12 +75,15 @@ input.w-num{width:110px;text-align:right}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 16px;border-radius:99px;font-size:14px;opacity:0;transition:.2s;pointer-events:none}
 .toast.on{opacity:1}
 label.inl{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:3px}
+#q{flex:1;min-width:150px;max-width:260px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-size:14px;background:var(--card,#fff);color:inherit}
+.hit{outline:2px solid var(--accent,#3b6);outline-offset:2px}
 </style>
 </head>
 <body>
 <header>
   <div class="top">
     <h1>HEI English 원비 관리</h1>
+    <input id="q" type="search" placeholder="🔍 아이 이름 찾기" oninput="applySearch()" autocomplete="off">
     <div class="month">
       <button class="sm" onclick="shiftMonth(-1)">◀</button>
       <strong id="monthLabel"></strong>
@@ -667,6 +670,26 @@ function render() {
     <span class="muted">원래 쓰던 컴퓨터의 '설정·백업'에서 받은 백업 파일을 불러오면 학생·원비·연락처가 그대로 들어옵니다.</span>
     <button class="pri" onclick="document.getElementById('jsonFile').click()">백업 불러오기</button></div>` : '';
   v.innerHTML = empty + ({ cycle: viewCycle, dash: viewDash, msg: viewMsg, money: viewMoney, pay: viewPay, stu: viewStu, set: viewSet })[state.tab]();
+  applySearch();
+}
+// 이름 검색: 지금 탭의 문자 카드·표 줄 중 그 이름이 들어간 것만 보여 주고, 맨 위에 그 학생 요약을 띄움
+function applySearch() {
+  const q = (document.getElementById('q')?.value || '').trim(), v = document.getElementById('view');
+  v.querySelector('#searchHit')?.remove();
+  v.querySelectorAll('.msg, tbody tr').forEach(el => { el.style.display = !q || el.textContent.includes(q) ? '' : 'none'; el.classList.toggle('hit', !!q && el.textContent.includes(q)); });
+  if (!q) return;
+  const names = Object.values(db.students).filter(s => s.name.includes(q) || Object.entries(db.aliases || {}).some(([a, n]) => n === s.name && a.includes(q)))
+    .sort((a, b) => (b.active - a.active) || byOrder(a, b));
+  const P = cycleP(state.cycle || defaultCycle());
+  const box = document.createElement('div'); box.id = 'searchHit'; box.className = 'card';
+  box.innerHTML = `<h2 style="margin:0 0 6px">'${esc(q)}' 찾기</h2>` + (names.length ? names.map(s => { const pi = paidP(s.name, P), on = billable(s, P);
+    return `<div class="row" style="border-top:1px solid var(--line);padding:6px 0"><strong>${esc(s.name)}</strong>${s.active ? '' : ' <span class="pill mut">퇴원</span>'}
+      <span class="muted">${esc(s.cls || '')} · ${esc(s.phone || '번호 없음')}</span>
+      ${s.active ? `<span>${P.label} ${on ? won(feeP(s, P)) : '청구 없음'}</span> ${pi.paid ? `<span class="pill ok">납부 ${esc(pi.date || '')}</span>` : on ? '<span class="pill no">미납</span>' : ''}
+      ${(db.sent[P.key] || {})[s.name] ? '<span class="pill ok">문자 보냄</span>' : ''}` : ''}</div>`; }).join('')
+    + `<p class="muted" style="margin:6px 0 0">아래 목록에서도 이 이름이 들어간 것만 보여요. 문자는 반별로 묶여 있어 '받는 분'에 이름이 있는 카드가 나옵니다.</p>`
+    : '<p class="muted">이 이름의 학생이 없어요. 성을 빼고 이름만 입력해 보세요.</p>');
+  v.prepend(box);
 }
 
 function sendBanner() {
