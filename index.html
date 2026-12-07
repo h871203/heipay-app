@@ -294,7 +294,7 @@ function load() {
   d.templates.forEach(t => { t.body = t.body.replace('{횟수}회 = {금액}', '{횟수}회{캐피타운} = {금액}'); });
   const t8 = d.templates.find(t => t.id === 't8'); if (t8?.body.includes('{정산차수}')) t8.body = DEFAULT_TEMPLATES.find(t => t.id === 't8').body;
   // 차수 안내에 '등원일'(그 반이 실제로 오는 날) 줄 추가 — 직접 고친 멘트에도 한 번만
-  d.templates.forEach(t => { if (['t6', 't9'].includes(t.id) && !t.body.includes('{등원일}')) t.body = t.body.replace('▪ 휴강일: {휴강일}', `▪ 휴강일: {휴강일}
+  d.templates.forEach(t => { if (['t6', 't9', 't7'].includes(t.id) && !t.body.includes('{등원일}')) t.body = t.body.replace('▪ 휴강일: {휴강일}', `▪ 휴강일: {휴강일}
 ▪ 등원일: {등원일}`); });
   applyRoster(d);
   const C = window.HEI_CYCLES;
